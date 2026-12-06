@@ -119,6 +119,19 @@ public class DualPreviewView extends View {
         invalidate();
     }
 
+    public float[] getMatrixValues() {
+        float[] values = new float[9];
+        imageMatrix.getValues(values);
+        return values;
+    }
+
+    public void setMatrixValues(float[] values) {
+        if (values == null || values.length != 9 || source == null) return;
+        imageMatrix.setValues(values);
+        clampMatrix();
+        invalidate();
+    }
+
     public Bitmap renderTop() {
         return renderPanel(true);
     }

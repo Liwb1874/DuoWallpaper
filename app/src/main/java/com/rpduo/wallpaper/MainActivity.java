@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -33,6 +34,8 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK = 1001;
     private static final String LAST_IMAGE = "last.png";
+    private static final String PREFS = "duo_prefs";
+    private static final String KEY_MATRIX = "crop_matrix";
 
     private DualPreviewView preview;
     private RadioGroup screenGroup;
@@ -41,6 +44,7 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView a11yView;
     private Bitmap sourceBitmap;
+    private float[] savedMatrix;
     private int bottomDisplayId;
     private boolean applying;
     private long pausedAt;
@@ -49,10 +53,15 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // 这是上屏工具；如果从下屏启动，自动回到上屏，避免 UI 被挤在 4:3 副屏里。
         Display display = getDisplay();
+        String testPath = getIntent() == null ? null : getIntent().getStringExtra("image_path");
+
+        // 这是上屏工具；如果从下屏启动，自动回到上屏，避免 UI 被挤在 4:3 副屏里。
         if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) {
             Intent top = new Intent(this, MainActivity.class);
+            if (getIntent() != null && getIntent().getExtras() != null) {
+                top.putExtras(getIntent().getExtras());
+            }
             top.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             ActivityOptions options = ActivityOptions.makeBasic();
             options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
@@ -63,12 +72,12 @@ public class MainActivity extends Activity {
 
         bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
         buildUi();
+        loadCropState();
         loadLastImage();
         refreshA11y();
         updateHint();
 
         // 开发/自动化测试入口：直接从文件加载一张图。
-        String testPath = getIntent() == null ? null : getIntent().getStringExtra("image_path");
         if (testPath != null && !testPath.isEmpty()) {
             loadFromFile(new File(testPath));
         }
@@ -256,7 +265,8 @@ public class MainActivity extends Activity {
         try {
             Bitmap bitmap = decodeSource(ImageDecoder.createSource(getContentResolver(), uri));
             if (bitmap == null) throw new IllegalStateException("decode returned null");
-            setImage(bitmap);
+            clearCropState();
+            setImage(bitmap, false);
             saveLastImage(bitmap);
             Toast.makeText(this, "图片已载入，拖动/缩放调整双屏构图", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
@@ -271,7 +281,8 @@ public class MainActivity extends Activity {
         try {
             Bitmap bitmap = decodeSource(ImageDecoder.createSource(file));
             if (bitmap == null) throw new IllegalStateException("decode returned null");
-            setImage(bitmap);
+            clearCropState();
+            setImage(bitmap, false);
             saveLastImage(bitmap);
         } catch (Exception e) {
             e.printStackTrace();
@@ -291,11 +302,51 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void setImage(Bitmap bitmap) {
+    private void setImage(Bitmap bitmap, boolean restoreCrop) {
         sourceBitmap = bitmap;
         preview.setSource(bitmap);
+        if (restoreCrop && savedMatrix != null) {
+            preview.setMatrixValues(savedMatrix);
+        }
         setApplyEnabled(true);
         updateHint();
+    }
+
+    private void saveCropState() {
+        if (preview == null || !preview.hasSource()) return;
+        float[] values = preview.getMatrixValues();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(values[i]);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_MATRIX, sb.toString())
+                .apply();
+    }
+
+    private void loadCropState() {
+        String raw = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_MATRIX, null);
+        if (raw == null || raw.isEmpty()) return;
+        String[] parts = raw.split(",");
+        if (parts.length != 9) return;
+        float[] values = new float[9];
+        try {
+            for (int i = 0; i < 9; i++) values[i] = Float.parseFloat(parts[i]);
+            savedMatrix = values;
+        } catch (Exception e) {
+            savedMatrix = null;
+        }
+    }
+
+    private void clearCropState() {
+        savedMatrix = null;
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .remove(KEY_MATRIX)
+                .apply();
     }
 
     private void saveLastImage(Bitmap bitmap) {
@@ -318,7 +369,7 @@ public class MainActivity extends Activity {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
             Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
-            if (bitmap != null) setImage(bitmap);
+            if (bitmap != null) setImage(bitmap, true);
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -329,6 +380,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "请先选择一张图片", Toast.LENGTH_SHORT).show();
             return;
         }
+
+        // 固定当前构图，避免 Activity 重建后预览回到默认位置。
+        saveCropState();
 
         int screen = selectedIndex(screenGroup);
         int type = selectedIndex(typeGroup);
@@ -517,6 +571,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         pausedAt = System.currentTimeMillis();
+        saveCropState();
     }
 
     private void setApplyEnabled(boolean enabled) {

@@ -7,6 +7,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Environment;
@@ -46,7 +47,10 @@ public final class WallpaperApplier {
         } else {
             which = WallpaperManager.FLAG_SYSTEM;
         }
-        WallpaperManager.getInstance(context).setBitmap(bitmap, null, true, which);
+        // 显式告诉系统“整张图都可见”，避免系统按自己的 desired size 重新裁切，
+        // 导致设置后画面相对预览向上/向下偏移。
+        Rect visibleCropHint = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
+        WallpaperManager.getInstance(context).setBitmap(bitmap, visibleCropHint, true, which);
     }
 
     public static boolean launchBottomCropper(Activity activity, Bitmap bitmap, int displayId) {
