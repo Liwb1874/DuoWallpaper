@@ -26,7 +26,7 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
 - App 固定在上屏工作；从下屏启动会自动回到上屏
 - 下屏仍是系统 Launcher，图标会浮在壁纸上（按需求不做纯净模式）
 
-![主界面](docs/app-main.png)
+![主界面](docs/screenshot-main.png)
 
 ## 组合支持矩阵
 
@@ -205,10 +205,6 @@ WallpaperManager.getInstance(context)
 - 设置下屏后相册 `Pictures/DuoWallpaper` 不再新增文件
 - 下屏锁屏组合会弹出明确说明
 
-![下屏壁纸](docs/app-dual-bottom.png)
-
-![下屏锁屏提示](docs/app-bottom-lock-dialog.png)
-
 ## 项目结构
 
 ```text
@@ -231,12 +227,59 @@ setup_toolchain.py                 # 便携 JDK / build-tools / platform
 docs/                              # 验证截图
 ```
 
-## Git
+## 隐私
 
-仓库已初始化，首次提交：
+- App 不申请网络权限，不收集、不上传任何数据。
+- 选图通过系统文件选择器完成，原图只保存在 App 私有目录，用于下次打开恢复。
+- 下屏临时图只放在 App 缓存目录，5 分钟后删除。
+- 无障碍服务只监听 `com.android.wallpapercropper`，只用于点击“仅底部屏幕”。
 
-```text
-Initial Duo wallpaper app: dual preview, screen/type matrix, bottom cropper flow
+## 发布到 GitHub
+
+### 需要准备
+
+1. GitHub 账号
+2. 一个**空仓库**（不要勾选初始化 README / LICENSE / .gitignore）
+3. 本机完成一次 Git 认证：
+   - 推荐 `gh auth login`，或
+   - HTTPS + Personal Access Token（`repo` 权限），或
+   - SSH key
+
+### 推送
+
+```bash
+git branch -M main
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+git push -u origin main
 ```
 
-后续改动直接 `git add` / `git commit` 追踪。
+如果仓库地址是 SSH：
+
+```bash
+git remote add origin git@github.com:<你的用户名>/<仓库名>.git
+```
+
+### 发布 APK
+
+- 不要把 `build/`、`toolchain/`、`debug.keystore` 提交进仓库（已在 `.gitignore`）。
+- 在 GitHub 的 **Releases** 里新建 tag，例如 `v1.0.0`，把 `build/DuoWallpaper.apk` 作为附件上传。
+- 当前 APK 是 **debug 签名**，适合个人安装/测试；如果要长期公开发布，建议生成独立的 release keystore，并安全保管，不要提交：
+
+```bash
+keytool -genkeypair -keystore release.keystore -alias release \
+  -keyalg RSA -keysize 2048 -validity 10000
+apksigner sign --ks release.keystore --out DuoWallpaper-release.apk \
+  build/app-aligned.apk
+```
+
+### 公开仓库前检查
+
+- `LICENSE`：已添加 MIT
+- `README.md`：已包含功能、限制、构建方式
+- `docs/`：截图应使用无版权/无个人信息的测试图
+- 版本号：`AndroidManifest.xml` 已设置 `versionCode=1` / `versionName=1.0.0`
+- 不提交签名文件、token、个人照片
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。
