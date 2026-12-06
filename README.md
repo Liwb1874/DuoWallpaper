@@ -1,0 +1,207 @@
+# Duo 壁纸
+
+Retroid Pocket Duo Lite Plus 双屏壁纸 App。
+
+导入一张图 → 双屏预览 → 一键设置上屏 / 下屏 / 上下屏，支持桌面 / 锁屏 / 共同。
+
+- 设备：Retroid Pocket Duo Lite Plus
+- 系统：Android 16（SDK 36）
+- 上屏：display 0，1920 × 1080
+- 下屏：display 2，1280 × 960
+- 不需要 root
+- 按需求不做动态壁纸，也不做下屏纯净模式
+
+## 功能
+
+- 单图导入，双屏实时预览
+- 拖动、双指缩放，调整跨屏构图
+- 目标屏幕：上屏 / 下屏 / 上下屏
+- 设置到：桌面 / 锁屏 / 共同
+- 上屏直接设置，秒生效
+- 下屏通过系统壁纸裁剪器设置；开启无障碍后可自动点“仅底部屏幕”，做到真正一键
+- 记忆最后一张图，重新打开 App 自动恢复预览
+
+![主界面](docs/app-main.png)
+
+## 组合支持矩阵
+
+| 目标屏幕 | 桌面 | 锁屏 | 共同 |
+|---|---|---|---|
+| 上屏 | ✅ | ✅ | ✅ |
+| 下屏 | ✅ | ❌ 下屏没有独立锁屏 | ⚠️ 只设置下屏桌面 |
+| 上下屏 | ✅ | ⚠️ 只设置上屏锁屏 | ✅ 上屏桌面+锁屏，下屏桌面 |
+
+说明：
+
+- 这台机器的锁屏只在上屏，下屏没有独立锁屏壁纸通道。
+- 选择“下屏 + 锁屏”会弹出说明，不会静默失败。
+- 选择“上下屏 + 锁屏”会设置上屏锁屏，下屏跳过。
+- 选择“下屏 + 共同”会设置下屏桌面，并提示下屏无锁屏。
+- 系统锁屏关闭时，App 会提示“锁屏壁纸可能不会显示”。
+
+## 使用
+
+1. 打开 App，点“选择图片”。
+2. 在左侧双屏预览里拖动/缩放，调整构图。
+3. 选目标屏幕和设置类型。
+4. 点“一键设置壁纸”。
+
+### 下屏一键确认（推荐开启）
+
+下屏壁纸必须由系统的 `com.android.wallpapercropper` 写入。普通 App 没有权限直接写下屏，所以默认会打开系统裁剪器，需要手动点一次右上角“仅底部屏幕”。
+
+开启无障碍后，App 会自动完成这一步：
+
+1. 点 App 右下角“下屏一键确认：未开启”。
+2. 进入系统“无障碍 / 已下载的服务”。
+3. 开启 **Duo 壁纸 · 下屏自动确认**。
+4. 回到 App，状态变为“已开启 ✓”。
+
+之后点“一键设置壁纸”，下屏会自动完成，不需要再点裁剪器。
+
+> 无障碍服务只在设置下屏壁纸的几秒内工作，且只监听 `com.android.wallpapercropper`，点击完成后立即停止。
+
+## 构建
+
+本机没有常驻 Android SDK/JDK，项目使用便携工具链。
+
+### 1. 准备工具链
+
+```powershell
+python .\setup_toolchain.py
+```
+
+会下载并解压：
+
+- Microsoft OpenJDK 17
+- Android build-tools 36
+- Android platform 36（android.jar）
+
+到 `toolchain/`，并生成 `toolchain/paths.json`。
+
+### 2. 编译
+
+PowerShell 默认禁止运行脚本，用：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+产物：
+
+```text
+build/DuoWallpaper.apk
+```
+
+### 3. 安装
+
+```powershell
+adb install -r .\build\DuoWallpaper.apk
+```
+
+首次安装或签名变化时：
+
+```powershell
+adb uninstall com.rpduo.wallpaper
+adb install .\build\DuoWallpaper.apk
+```
+
+> `debug.keystore` 在项目根目录，`build.ps1` 会复用它。不要删除，否则新 APK 签名会变，需要先卸载旧版。
+
+## 实现说明
+
+### 双屏预览
+
+`DualPreviewView` 使用一个虚拟画布：
+
+```text
+1920 × 2040
+├─ 上屏：0..1920   × 0..1080
+└─ 下屏：320..1600 × 1080..2040（1280 × 960，水平居中）
+```
+
+一张图通过 `Matrix` 映射到虚拟画布，再从画布裁出上/下屏。上下屏共享同一组变换，所以拖动/缩放时构图是连续的。
+
+### 上屏
+
+```java
+WallpaperManager.getInstance(context)
+    .setBitmap(bitmap, null, true, which);
+```
+
+- 桌面：`FLAG_SYSTEM`
+- 锁屏：`FLAG_LOCK`
+- 共同：`FLAG_SYSTEM | FLAG_LOCK`
+
+### 下屏
+
+1. 把下屏图写入 `MediaStore`，得到 `content://` URI。
+2. 用 `WallpaperManager.getCropAndSetWallpaperIntent(uri)` 构造系统裁剪 Intent。
+3. 加 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK`，避免把主界面任务带到下屏。
+4. `ActivityOptions.setLaunchDisplayId(2)` 启动到下屏。
+5. 用户点“仅底部屏幕”，或无障碍服务自动点击。
+
+反编译确认：下屏壁纸由 OEM 私有 `android.util.SetSecondaryWallpaperUtils` 写入 `/data/user_de/0/com.android.systemui/secondary_wallpaper_ori`，普通 App 不能直接调用，所以必须借系统裁剪器。
+
+### 无障碍自动确认
+
+`AutoConfirmService`：
+
+- 只在 `pending == true` 的 12 秒窗口内工作
+- 只处理 `com.android.wallpapercropper`
+- 查找文本“仅底部屏幕” / “Only bottom screen”
+- 优先 `ACTION_CLICK`，失败则用 `dispatchGesture` 点击节点中心
+
+## 已知限制
+
+- **下屏没有独立锁屏**：本机锁屏只在上屏；下屏锁屏选项会提示不支持。
+- **下屏需要系统裁剪器**：没开无障碍时，要在下屏点一次“仅底部屏幕”。
+- **锁屏壁纸需要系统锁屏开启**：`lockscreen.disabled=1` 时，锁屏壁纸状态会写入，但不会显示。
+- **系统升级/清数据可能重置下屏壁纸**：重新打开 App 应用一次即可。
+- **无障碍服务在 App 更新/重装后可能需要重新开启**：系统会清除已安装服务的启用状态。
+- **按需求不做**：动态壁纸、视频壁纸、下屏纯净模式。
+
+## 已验证
+
+- 上屏 1920 × 1080 桌面设置成功
+- 下屏 1280 × 960 桌面设置成功
+- 上屏锁屏设置成功（`dumpsys wallpaper` 中 `Lock wallpaper state` 变为 `SET_STATIC`）
+- 上屏“共同”设置成功（`mWhich=3`）
+- 下屏“桌面 / 共同”通过系统裁剪器设置成功
+- 无障碍自动点击“仅底部屏幕”成功，主界面仍留在上屏
+- 下屏锁屏组合会弹出明确说明
+
+![下屏壁纸](docs/app-dual-bottom.png)
+
+![下屏锁屏提示](docs/app-bottom-lock-dialog.png)
+
+## 项目结构
+
+```text
+app/src/main/
+├── AndroidManifest.xml
+├── java/com/rpduo/wallpaper/
+│   ├── MainActivity.java          # 首页、选图、选项、应用
+│   ├── DualPreviewView.java       # 双屏预览、手势、裁剪
+│   ├── WallpaperApplier.java      # 上屏直设、下屏裁剪器
+│   └── AutoConfirmService.java    # 下屏自动确认
+└── res/
+    ├── values/
+    ├── xml/accessibility_service_config.xml
+    └── mipmap-xxxhdpi/ic_launcher.png
+
+build.ps1                          # aapt2 + javac + d8 + apksigner
+setup_toolchain.py                 # 便携 JDK / build-tools / platform
+方案.md                             # 前期技术方案与真机验证记录
+docs/                              # 验证截图
+```
+
+## Git
+
+仓库已初始化，首次提交：
+
+```text
+Initial Duo wallpaper app: dual preview, screen/type matrix, bottom cropper flow
+```
+
+后续改动直接 `git add` / `git commit` 追踪。

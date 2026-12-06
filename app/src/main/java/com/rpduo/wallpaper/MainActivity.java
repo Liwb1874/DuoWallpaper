@@ -1,8 +1,8 @@
 package com.rpduo.wallpaper;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
-import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -47,6 +48,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // 这是上屏工具；如果从下屏启动，自动回到上屏，避免 UI 被挤在 4:3 副屏里。
+        Display display = getDisplay();
+        if (display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY) {
+            Intent top = new Intent(this, MainActivity.class);
+            top.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            ActivityOptions options = ActivityOptions.makeBasic();
+            options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+            startActivity(top, options.toBundle());
+            finish();
+            return;
+        }
+
         bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
         buildUi();
         loadLastImage();
@@ -259,7 +273,6 @@ public class MainActivity extends Activity {
             if (bitmap == null) throw new IllegalStateException("decode returned null");
             setImage(bitmap);
             saveLastImage(bitmap);
-            Toast.makeText(this, "测试图片已载入", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             e.printStackTrace();
             statusView.setText("图片载入失败：" + e.getMessage());
@@ -281,7 +294,7 @@ public class MainActivity extends Activity {
     private void setImage(Bitmap bitmap) {
         sourceBitmap = bitmap;
         preview.setSource(bitmap);
-        applyButton.setEnabled(true);
+        setApplyEnabled(true);
         updateHint();
     }
 
@@ -332,7 +345,7 @@ public class MainActivity extends Activity {
         if (top == null && bottom == null) return;
 
         applying = true;
-        applyButton.setEnabled(false);
+        setApplyEnabled(false);
         applyButton.setText("正在设置…");
 
         StringBuilder result = new StringBuilder();
@@ -394,7 +407,7 @@ public class MainActivity extends Activity {
             if (bottom != null) bottom.recycle();
             applying = false;
             applyButton.postDelayed(() -> {
-                applyButton.setEnabled(sourceBitmap != null);
+                setApplyEnabled(sourceBitmap != null);
                 applyButton.setText("一键设置壁纸");
             }, 1800);
         }
@@ -404,10 +417,10 @@ public class MainActivity extends Activity {
         if (statusView == null) return;
         if (sourceBitmap == null) {
             statusView.setText("先选择一张图片，再预览双屏效果。");
-            if (applyButton != null) applyButton.setEnabled(false);
+            if (applyButton != null) setApplyEnabled(false);
             return;
         }
-        if (applyButton != null) applyButton.setEnabled(true);
+        if (applyButton != null) setApplyEnabled(true);
 
         int screen = selectedIndex(screenGroup);
         int type = selectedIndex(typeGroup);
@@ -504,6 +517,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         pausedAt = System.currentTimeMillis();
+    }
+
+    private void setApplyEnabled(boolean enabled) {
+        if (applyButton == null) return;
+        applyButton.setEnabled(enabled);
+        applyButton.setAlpha(enabled ? 1f : 0.55f);
     }
 
     private int dp(float value) {
