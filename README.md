@@ -14,12 +14,15 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
 ## 功能
 
 - 单图导入，双屏实时预览
-- 拖动、双指缩放，调整跨屏构图
+- **图片模式：单图跨屏 / 上下分开**
+  - 单图跨屏：一张图连续铺到上下屏
+  - 上下分开：上屏、下屏各选一张图，各自拖动/缩放
+- 拖动、双指缩放，调整构图
 - 目标屏幕：上屏 / 下屏 / 上下屏
 - 设置到：桌面 / 锁屏 / 共同
 - 上屏直接设置，秒生效
 - 下屏通过系统壁纸裁剪器设置；开启无障碍后可自动点“仅底部屏幕”，做到真正一键
-- 记忆最后一张图，重新打开 App 自动恢复预览
+- 记忆最后一张图（或上下两张图），重新打开 App 自动恢复预览
 - App 固定在上屏工作；从下屏启动会自动回到上屏
 - 下屏仍是系统 Launcher，图标会浮在壁纸上（按需求不做纯净模式）
 
@@ -62,6 +65,22 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
 之后点“一键设置壁纸”，下屏会自动完成，不需要再点裁剪器。
 
 > 无障碍服务只在设置下屏壁纸的几秒内工作，且只监听 `com.android.wallpapercropper`，点击完成后立即停止。
+
+### 上下分开选图
+
+1. 图片模式选“上下分开”。
+2. 点“上屏图”和“下屏图”分别选图。
+3. 两张图都可以在预览里单独拖动/缩放：点哪块屏幕，手势就作用在哪块。
+4. 选“上下屏”后一键设置；上屏直接设置，下屏走系统裁剪器。
+
+切换回“单图跨屏”时，会优先使用上屏图作为单图。
+
+## 不保存切割后的壁纸
+
+- 下屏图只写到 App 的 `cacheDir/bottom.png`，通过内置 `DuoFileProvider` 以临时 `content://` URI 交给系统裁剪器。
+- 不写 `MediaStore`，不往相册 `Pictures/DuoWallpaper` 导出。
+- 临时文件在 5 分钟后自动删除。
+- 旧版本导出过的 `Pictures/DuoWallpaper` 已清理。
 
 ## 构建
 
@@ -137,11 +156,12 @@ WallpaperManager.getInstance(context)
 
 ### 下屏
 
-1. 把下屏图写入 `MediaStore`，得到 `content://` URI。
+1. 把下屏图写入 `cacheDir/bottom.png`，通过 `DuoFileProvider` 生成临时 `content://` URI。
 2. 用 `WallpaperManager.getCropAndSetWallpaperIntent(uri)` 构造系统裁剪 Intent。
 3. 加 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK`，避免把主界面任务带到下屏。
 4. `ActivityOptions.setLaunchDisplayId(2)` 启动到下屏。
 5. 用户点“仅底部屏幕”，或无障碍服务自动点击。
+6. 临时文件 5 分钟后删除，不写相册。
 
 反编译确认：下屏壁纸由 OEM 私有 `android.util.SetSecondaryWallpaperUtils` 写入 `/data/user_de/0/com.android.systemui/secondary_wallpaper_ori`，普通 App 不能直接调用，所以必须借系统裁剪器。
 
@@ -149,8 +169,10 @@ WallpaperManager.getInstance(context)
 
 `AutoConfirmService`：
 
-- 只在 `pending == true` 的 12 秒窗口内工作
+- 只在 `pending == true` 的 15 秒窗口内工作
 - 只处理 `com.android.wallpapercropper`
+- 遍历 `getWindows()` 查找 display 2 上的裁剪器窗口，避免 `getRootInActiveWindow()` 指向上屏
+- 打开后做 250ms × 8 次重试，避免第一次打开时节点还没准备好
 - 查找文本“仅底部屏幕” / “Only bottom screen”
 - 优先 `ACTION_CLICK`，失败则用 `dispatchGesture` 点击节点中心
 
@@ -177,6 +199,9 @@ WallpaperManager.getInstance(context)
 - 上屏“共同”设置成功（`mWhich=3`）
 - 下屏“桌面 / 共同”通过系统裁剪器设置成功
 - 无障碍自动点击“仅底部屏幕”成功，主界面仍留在上屏
+- 首次设置下屏（服务刚开启/刚安装后）也能自动完成
+- 上下分开模式：两张不同图片分别显示/设置
+- 设置下屏后相册 `Pictures/DuoWallpaper` 不再新增文件
 - 下屏锁屏组合会弹出明确说明
 
 ![下屏壁纸](docs/app-dual-bottom.png)
@@ -189,10 +214,11 @@ WallpaperManager.getInstance(context)
 app/src/main/
 ├── AndroidManifest.xml
 ├── java/com/rpduo/wallpaper/
-│   ├── MainActivity.java          # 首页、选图、选项、应用
-│   ├── DualPreviewView.java       # 双屏预览、手势、裁剪
+│   ├── MainActivity.java          # 首页、选图、单图/分图、应用
+│   ├── DualPreviewView.java       # 双屏预览、单图/双图、手势、裁剪
 │   ├── WallpaperApplier.java      # 上屏直设、下屏裁剪器
-│   └── AutoConfirmService.java    # 下屏自动确认
+│   ├── DuoFileProvider.java       # 临时下屏图 content:// 提供者
+│   └── AutoConfirmService.java    # 下屏自动确认（多 display 窗口扫描 + 重试）
 └── res/
     ├── values/
     ├── xml/accessibility_service_config.xml

@@ -6,17 +6,23 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.util.ArrayDeque;
+import java.util.List;
 
 /**
  * 只做一件事：当 App 启动系统壁纸裁剪器、并且等待“仅底部屏幕”确认时，
  * 自动找到这个按钮并点击它。
  *
- * 该服务只在设置下屏壁纸的几秒内工作；packageNames 也限制为系统裁剪器。
+ * 注意：裁剪器在 display 2 上，getRootInActiveWindow() 有时返回上屏窗口，
+ * 所以这里遍历 getWindows() 查找 com.android.wallpapercropper 的窗口，
+ * 并且做短时间重试，避免第一次打开时节点还没准备好。
  */
 public class AutoConfirmService extends AccessibilityService {
 
@@ -24,7 +30,11 @@ public class AutoConfirmService extends AccessibilityService {
     public static volatile long pendingAt = 0L;
     public static volatile long lastClickedAt = 0L;
 
-    private static final long PENDING_TIMEOUT_MS = 12_000L;
+    private static volatile boolean connected = false;
+    private static final long PENDING_TIMEOUT_MS = 15_000L;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean retryRunning = false;
 
     public static void requestAutoConfirm() {
         pendingAt = System.currentTimeMillis();
@@ -33,6 +43,10 @@ public class AutoConfirmService extends AccessibilityService {
 
     public static void cancelAutoConfirm() {
         pending = false;
+    }
+
+    public static boolean isConnected() {
+        return connected;
     }
 
     public static boolean isEnabled(Context context) {
@@ -60,6 +74,7 @@ public class AutoConfirmService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        connected = true;
     }
 
     @Override
@@ -72,29 +87,72 @@ public class AutoConfirmService extends AccessibilityService {
         if (event == null) return;
 
         CharSequence pkg = event.getPackageName();
-        if (pkg == null || !"com.android.wallpapercropper".contentEquals(pkg)) return;
+        if (pkg != null && "com.android.wallpapercropper".contentEquals(pkg)) {
+            startRetryChain();
+        }
+    }
+
+    private void startRetryChain() {
+        if (retryRunning) return;
+        retryRunning = true;
+        retryStep(0);
+    }
+
+    private void retryStep(int attempt) {
+        if (!pending || attempt > 8
+                || System.currentTimeMillis() - pendingAt > PENDING_TIMEOUT_MS) {
+            retryRunning = false;
+            return;
+        }
+
+        AccessibilityNodeInfo target = findTargetInWindows();
+        if (target != null) {
+            boolean clicked = clickNode(target);
+            if (!clicked) clicked = tapNode(target);
+            if (clicked) {
+                pending = false;
+                lastClickedAt = System.currentTimeMillis();
+                retryRunning = false;
+                return;
+            }
+        }
+
+        handler.postDelayed(() -> retryStep(attempt + 1), 250L);
+    }
+
+    private AccessibilityNodeInfo findTargetInWindows() {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window == null) continue;
+                    AccessibilityNodeInfo root = window.getRoot();
+                    if (root == null) continue;
+                    CharSequence pkg = root.getPackageName();
+                    if (pkg != null && !"com.android.wallpapercropper".contentEquals(pkg)) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo target = findTarget(root);
+                    if (target != null) return target;
+                }
+            }
+        } catch (Exception ignored) {
+        }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return;
-
-        AccessibilityNodeInfo target = findTarget(root);
-        if (target == null) return;
-
-        boolean clicked = clickNode(target);
-        if (!clicked) {
-            clicked = tapNode(target);
+        if (root == null) return null;
+        CharSequence pkg = root.getPackageName();
+        if (pkg != null && !"com.android.wallpapercropper".contentEquals(pkg)) {
+            return null;
         }
-        if (clicked) {
-            pending = false;
-            lastClickedAt = System.currentTimeMillis();
-        }
+        return findTarget(root);
     }
 
     private AccessibilityNodeInfo findTarget(AccessibilityNodeInfo root) {
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(root);
         int guard = 0;
-        while (!queue.isEmpty() && guard++ < 600) {
+        while (!queue.isEmpty() && guard++ < 800) {
             AccessibilityNodeInfo node = queue.poll();
             if (node == null) continue;
 
@@ -124,7 +182,7 @@ public class AutoConfirmService extends AccessibilityService {
 
     private boolean clickNode(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo current = node;
-        for (int i = 0; i < 5 && current != null; i++) {
+        for (int i = 0; i < 6 && current != null; i++) {
             if (current.isClickable()) {
                 return current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
@@ -149,5 +207,13 @@ public class AutoConfirmService extends AccessibilityService {
     @Override
     public void onInterrupt() {
         // no-op
+    }
+
+    @Override
+    public void onDestroy() {
+        connected = false;
+        retryRunning = false;
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 }

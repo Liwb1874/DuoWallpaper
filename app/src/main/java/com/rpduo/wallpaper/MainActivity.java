@@ -33,17 +33,32 @@ import java.io.InputStream;
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK = 1001;
+    private static final int REQ_PICK_TOP = 1002;
+    private static final int REQ_PICK_BOTTOM = 1003;
     private static final String LAST_IMAGE = "last.png";
+    private static final String LAST_TOP_IMAGE = "last_top.png";
+    private static final String LAST_BOTTOM_IMAGE = "last_bottom.png";
+    private static final String KEY_SEPARATE = "separate_images";
+    private static final int TARGET_SINGLE = 0;
+    private static final int TARGET_TOP = 1;
+    private static final int TARGET_BOTTOM = 2;
     private static final String PREFS = "duo_prefs";
     private static final String KEY_MATRIX = "crop_matrix";
 
     private DualPreviewView preview;
     private RadioGroup screenGroup;
     private RadioGroup typeGroup;
+    private RadioGroup imageModeGroup;
+    private LinearLayout singlePickRow;
+    private LinearLayout separatePickRow;
     private Button applyButton;
     private TextView statusView;
     private TextView a11yView;
     private Bitmap sourceBitmap;
+    private Bitmap topBitmap;
+    private Bitmap bottomBitmap;
+    private boolean separateImages;
+    private boolean syncingMode;
     private float[] savedMatrix;
     private int bottomDisplayId;
     private boolean applying;
@@ -70,16 +85,30 @@ public class MainActivity extends Activity {
             return;
         }
 
+        separateImages = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_SEPARATE, false);
+
         bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
         buildUi();
+        setSeparateMode(separateImages);
         loadCropState();
-        loadLastImage();
+        loadLastImages();
         refreshA11y();
         updateHint();
 
-        // 开发/自动化测试入口：直接从文件加载一张图。
+        // 开发/自动化测试入口：直接从文件加载图片。
         if (testPath != null && !testPath.isEmpty()) {
-            loadFromFile(new File(testPath));
+            loadFromFile(new File(testPath), TARGET_SINGLE);
+        }
+        String topPath = getIntent() == null ? null : getIntent().getStringExtra("top_image_path");
+        String bottomPath = getIntent() == null ? null : getIntent().getStringExtra("bottom_image_path");
+        if (topPath != null && !topPath.isEmpty()) {
+            setSeparateMode(true);
+            loadFromFile(new File(topPath), TARGET_TOP);
+        }
+        if (bottomPath != null && !bottomPath.isEmpty()) {
+            setSeparateMode(true);
+            loadFromFile(new File(bottomPath), TARGET_BOTTOM);
         }
     }
 
@@ -128,9 +157,19 @@ public class MainActivity extends Activity {
                 dp(350), ViewGroup.LayoutParams.MATCH_PARENT);
         root.addView(right, rightLp);
 
-        LinearLayout pickRow = new LinearLayout(this);
-        pickRow.setOrientation(LinearLayout.HORIZONTAL);
-        right.addView(pickRow, new LinearLayout.LayoutParams(
+        addLabel(right, "图片模式");
+        imageModeGroup = makeRadioGroup(new String[]{"单图跨屏", "上下分开"}, 0);
+        right.addView(imageModeGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        imageModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            if (!syncingMode) {
+                setSeparateMode(selectedIndex(imageModeGroup) == 1);
+            }
+        });
+
+        singlePickRow = new LinearLayout(this);
+        singlePickRow.setOrientation(LinearLayout.HORIZONTAL);
+        right.addView(singlePickRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
         Button pickButton = new Button(this);
@@ -139,11 +178,11 @@ public class MainActivity extends Activity {
         pickButton.setTextSize(15);
         pickButton.setTextColor(0xFFF4F7FF);
         pickButton.setBackground(roundRect(0xFF1C2942, dp(13)));
-        pickButton.setOnClickListener(v -> pickImage());
+        pickButton.setOnClickListener(v -> pickImage(REQ_PICK));
         LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f);
         pickLp.rightMargin = dp(8);
-        pickRow.addView(pickButton, pickLp);
+        singlePickRow.addView(pickButton, pickLp);
 
         Button resetButton = new Button(this);
         resetButton.setText("重置");
@@ -155,8 +194,48 @@ public class MainActivity extends Activity {
             preview.reset();
             Toast.makeText(this, "已重置取景", Toast.LENGTH_SHORT).show();
         });
-        pickRow.addView(resetButton, new LinearLayout.LayoutParams(dp(86),
+        singlePickRow.addView(resetButton, new LinearLayout.LayoutParams(dp(86),
                 ViewGroup.LayoutParams.MATCH_PARENT));
+
+        separatePickRow = new LinearLayout(this);
+        separatePickRow.setOrientation(LinearLayout.HORIZONTAL);
+        separatePickRow.setVisibility(View.GONE);
+        right.addView(separatePickRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        Button pickTopButton = new Button(this);
+        pickTopButton.setText("上屏图");
+        pickTopButton.setAllCaps(false);
+        pickTopButton.setTextSize(14);
+        pickTopButton.setTextColor(0xFFF4F7FF);
+        pickTopButton.setBackground(roundRect(0xFF1C2942, dp(13)));
+        pickTopButton.setOnClickListener(v -> pickImage(REQ_PICK_TOP));
+        LinearLayout.LayoutParams pickTopLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        pickTopLp.rightMargin = dp(5);
+        separatePickRow.addView(pickTopButton, pickTopLp);
+
+        Button pickBottomButton = new Button(this);
+        pickBottomButton.setText("下屏图");
+        pickBottomButton.setAllCaps(false);
+        pickBottomButton.setTextSize(14);
+        pickBottomButton.setTextColor(0xFFF4F7FF);
+        pickBottomButton.setBackground(roundRect(0xFF1C2942, dp(13)));
+        pickBottomButton.setOnClickListener(v -> pickImage(REQ_PICK_BOTTOM));
+        LinearLayout.LayoutParams pickBottomLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        pickBottomLp.rightMargin = dp(5);
+        separatePickRow.addView(pickBottomButton, pickBottomLp);
+
+        Button resetSeparateButton = new Button(this);
+        resetSeparateButton.setText("重置");
+        resetSeparateButton.setAllCaps(false);
+        resetSeparateButton.setTextSize(13);
+        resetSeparateButton.setTextColor(0xFFB8C5DC);
+        resetSeparateButton.setBackground(roundRect(0xFF141D2E, dp(13)));
+        resetSeparateButton.setOnClickListener(v -> preview.reset());
+        separatePickRow.addView(resetSeparateButton,
+                new LinearLayout.LayoutParams(dp(68), ViewGroup.LayoutParams.MATCH_PARENT));
 
         addLabel(right, "目标屏幕");
         screenGroup = makeRadioGroup(new String[]{"上屏", "下屏", "上下屏"}, 2);
@@ -201,6 +280,58 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         a11yLp.topMargin = dp(7);
         right.addView(a11yView, a11yLp);
+
+        updatePickRows();
+    }
+
+    private void setSeparateMode(boolean separate) {
+        if (separateImages == separate) {
+            syncModeRadio();
+            updatePickRows();
+            return;
+        }
+        separateImages = separate;
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SEPARATE, separate)
+                .apply();
+
+        if (separate) {
+            if (topBitmap == null && sourceBitmap != null) topBitmap = sourceBitmap;
+            if (bottomBitmap == null && sourceBitmap != null) bottomBitmap = sourceBitmap;
+            preview.setSeparateMode(true);
+            if (topBitmap != null) preview.setTopSource(topBitmap);
+            if (bottomBitmap != null) preview.setBottomSource(bottomBitmap);
+        } else {
+            if (sourceBitmap == null) {
+                sourceBitmap = topBitmap != null ? topBitmap : bottomBitmap;
+            }
+            preview.setSeparateMode(false);
+            if (sourceBitmap != null) preview.setSource(sourceBitmap);
+        }
+
+        syncModeRadio();
+        updatePickRows();
+        updateHint();
+    }
+
+    private void syncModeRadio() {
+        if (imageModeGroup == null) return;
+        int index = separateImages ? 1 : 0;
+        if (imageModeGroup.getChildCount() <= index) return;
+        View child = imageModeGroup.getChildAt(index);
+        if (child == null) return;
+        if (imageModeGroup.getCheckedRadioButtonId() == child.getId()) return;
+
+        syncingMode = true;
+        imageModeGroup.check(child.getId());
+        syncingMode = false;
+    }
+
+    private void updatePickRows() {
+        if (singlePickRow == null || separatePickRow == null) return;
+        singlePickRow.setVisibility(separateImages ? View.GONE : View.VISIBLE);
+        separatePickRow.setVisibility(separateImages ? View.VISIBLE : View.GONE);
     }
 
     private RadioGroup makeRadioGroup(String[] labels, int defaultIndex) {
@@ -244,31 +375,36 @@ public class MainActivity extends Activity {
         return d;
     }
 
-    private void pickImage() {
+    private void pickImage(int requestCode) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*"});
-        startActivityForResult(intent, REQ_PICK);
+        startActivityForResult(intent, requestCode);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri == null) return;
-        loadFromUri(uri);
+
+        if (requestCode == REQ_PICK_TOP) {
+            loadFromUri(uri, TARGET_TOP);
+        } else if (requestCode == REQ_PICK_BOTTOM) {
+            loadFromUri(uri, TARGET_BOTTOM);
+        } else if (requestCode == REQ_PICK) {
+            loadFromUri(uri, TARGET_SINGLE);
+        }
     }
 
-    private void loadFromUri(Uri uri) {
+    private void loadFromUri(Uri uri, int target) {
         try {
             Bitmap bitmap = decodeSource(ImageDecoder.createSource(getContentResolver(), uri));
             if (bitmap == null) throw new IllegalStateException("decode returned null");
-            clearCropState();
-            setImage(bitmap, false);
-            saveLastImage(bitmap);
-            Toast.makeText(this, "图片已载入，拖动/缩放调整双屏构图", Toast.LENGTH_SHORT).show();
+            applyLoadedBitmap(bitmap, target);
+            Toast.makeText(this, "图片已载入，拖动/缩放调整构图", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             e.printStackTrace();
             statusView.setText("图片载入失败：" + e.getMessage());
@@ -276,18 +412,38 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadFromFile(File file) {
+    private void loadFromFile(File file, int target) {
         if (file == null || !file.exists()) return;
         try {
             Bitmap bitmap = decodeSource(ImageDecoder.createSource(file));
             if (bitmap == null) throw new IllegalStateException("decode returned null");
-            clearCropState();
-            setImage(bitmap, false);
-            saveLastImage(bitmap);
+            applyLoadedBitmap(bitmap, target);
         } catch (Exception e) {
             e.printStackTrace();
             statusView.setText("图片载入失败：" + e.getMessage());
         }
+    }
+
+    private void applyLoadedBitmap(Bitmap bitmap, int target) {
+        clearCropState();
+        if (target == TARGET_TOP) {
+            if (!separateImages) setSeparateMode(true);
+            topBitmap = bitmap;
+            preview.setTopSource(bitmap);
+            saveBitmapToFile(bitmap, LAST_TOP_IMAGE);
+        } else if (target == TARGET_BOTTOM) {
+            if (!separateImages) setSeparateMode(true);
+            bottomBitmap = bitmap;
+            preview.setBottomSource(bitmap);
+            saveBitmapToFile(bitmap, LAST_BOTTOM_IMAGE);
+        } else {
+            if (separateImages) setSeparateMode(false);
+            sourceBitmap = bitmap;
+            preview.setSource(bitmap);
+            saveBitmapToFile(bitmap, LAST_IMAGE);
+        }
+        setApplyEnabled(true);
+        updateHint();
     }
 
     private Bitmap decodeSource(ImageDecoder.Source src) throws Exception {
@@ -302,18 +458,9 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void setImage(Bitmap bitmap, boolean restoreCrop) {
-        sourceBitmap = bitmap;
-        preview.setSource(bitmap);
-        if (restoreCrop && savedMatrix != null) {
-            preview.setMatrixValues(savedMatrix);
-        }
-        setApplyEnabled(true);
-        updateHint();
-    }
-
     private void saveCropState() {
         if (preview == null || !preview.hasSource()) return;
+        if (preview.isSeparateMode()) return;
         float[] values = preview.getMatrixValues();
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < values.length; i++) {
@@ -349,40 +496,55 @@ public class MainActivity extends Activity {
                 .apply();
     }
 
-    private void saveLastImage(Bitmap bitmap) {
-        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), LAST_IMAGE))) {
+    private void saveBitmapToFile(Bitmap bitmap, String name) {
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), name))) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
-    private void loadLastImage() {
-        File file = new File(getFilesDir(), LAST_IMAGE);
+    private void loadLastImages() {
+        if (separateImages) {
+            loadBitmapFromFile(LAST_TOP_IMAGE, TARGET_TOP);
+            loadBitmapFromFile(LAST_BOTTOM_IMAGE, TARGET_BOTTOM);
+        } else {
+            loadBitmapFromFile(LAST_IMAGE, TARGET_SINGLE);
+        }
+    }
+
+    private void loadBitmapFromFile(String name, int target) {
+        File file = new File(getFilesDir(), name);
         if (!file.exists()) return;
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
             int max = Math.max(bounds.outWidth, bounds.outHeight);
-            int sample = Math.max(1, max / 2560);
+            int sample = Math.max(1, Math.round(max / 2560f));
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
             Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
-            if (bitmap != null) setImage(bitmap, true);
+            if (bitmap == null) return;
+
+            if (target == TARGET_TOP) {
+                topBitmap = bitmap;
+                preview.setTopSource(bitmap);
+            } else if (target == TARGET_BOTTOM) {
+                bottomBitmap = bitmap;
+                preview.setBottomSource(bitmap);
+            } else {
+                sourceBitmap = bitmap;
+                preview.setSource(bitmap);
+                if (savedMatrix != null) preview.setMatrixValues(savedMatrix);
+            }
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
     private void applyWallpaper() {
-        if (applying || sourceBitmap == null) {
-            Toast.makeText(this, "请先选择一张图片", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        // 固定当前构图，避免 Activity 重建后预览回到默认位置。
-        saveCropState();
+        if (applying) return;
 
         int screen = selectedIndex(screenGroup);
         int type = selectedIndex(typeGroup);
@@ -392,10 +554,30 @@ public class MainActivity extends Activity {
             return;
         }
 
+        boolean needTop = screen == 0 || screen == 2;
+        boolean needBottom = screen == 1 || screen == 2;
+
+        if (separateImages) {
+            if (needTop && topBitmap == null) {
+                Toast.makeText(this, "请先选择上屏图片", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (needBottom && bottomBitmap == null) {
+                Toast.makeText(this, "请先选择下屏图片", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        } else if (sourceBitmap == null) {
+            Toast.makeText(this, "请先选择一张图片", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        // 固定当前构图，避免 Activity 重建后预览回到默认位置。
+        saveCropState();
+
         Bitmap top = null;
         Bitmap bottom = null;
-        if (screen == 0 || screen == 2) top = preview.renderTop();
-        if (screen == 1 || screen == 2) bottom = preview.renderBottom();
+        if (needTop) top = preview.renderTop();
+        if (needBottom) bottom = preview.renderBottom();
         if (top == null && bottom == null) return;
 
         applying = true;
@@ -469,8 +651,13 @@ public class MainActivity extends Activity {
 
     private void updateHint() {
         if (statusView == null) return;
-        if (sourceBitmap == null) {
-            statusView.setText("先选择一张图片，再预览双屏效果。");
+        boolean hasAny = separateImages
+                ? (topBitmap != null || bottomBitmap != null)
+                : sourceBitmap != null;
+        if (!hasAny) {
+            statusView.setText(separateImages
+                    ? "先选择上屏图或下屏图，再预览效果。"
+                    : "先选择一张图片，再预览双屏效果。");
             if (applyButton != null) setApplyEnabled(false);
             return;
         }
@@ -556,6 +743,12 @@ public class MainActivity extends Activity {
         if (type == WallpaperApplier.TYPE_LOCK) return "锁屏";
         if (type == WallpaperApplier.TYPE_BOTH) return "桌面+锁屏";
         return "桌面";
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) refreshA11y();
     }
 
     @Override

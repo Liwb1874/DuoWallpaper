@@ -3,18 +3,18 @@ package com.rpduo.wallpaper;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.WallpaperManager;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
-import android.os.Environment;
-import android.provider.MediaStore;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Display;
 
-import java.io.OutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public final class WallpaperApplier {
 
@@ -54,8 +54,18 @@ public final class WallpaperApplier {
     }
 
     public static boolean launchBottomCropper(Activity activity, Bitmap bitmap, int displayId) {
-        Uri uri = saveToMediaStore(activity, bitmap);
-        if (uri == null) return false;
+        File cacheFile = new File(activity.getCacheDir(), DuoFileProvider.FILE_NAME);
+        try (FileOutputStream out = new FileOutputStream(cacheFile)) {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                return false;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+
+        Uri uri = Uri.parse("content://" + DuoFileProvider.AUTHORITY
+                + "/" + DuoFileProvider.FILE_NAME);
 
         try {
             WallpaperManager wm = WallpaperManager.getInstance(activity);
@@ -68,48 +78,18 @@ public final class WallpaperApplier {
             ActivityOptions options = ActivityOptions.makeBasic();
             options.setLaunchDisplayId(displayId);
             activity.startActivity(intent, options.toBundle());
+
+            // 裁剪器读取完成后删除临时文件；不写相册、不留下切割后的壁纸。
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                //noinspection ResultOfMethodCallIgnored
+                cacheFile.delete();
+            }, 5 * 60 * 1000L);
             return true;
         } catch (Exception e) {
             e.printStackTrace();
+            //noinspection ResultOfMethodCallIgnored
+            cacheFile.delete();
             return false;
-        }
-    }
-
-    private static Uri saveToMediaStore(Context context, Bitmap bitmap) {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Images.Media.DISPLAY_NAME,
-                "duo_bottom_" + System.currentTimeMillis() + ".png");
-        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
-        values.put(MediaStore.Images.Media.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/DuoWallpaper");
-        values.put(MediaStore.Images.Media.IS_PENDING, 1);
-
-        Uri uri = null;
-        try {
-            uri = context.getContentResolver()
-                    .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) return null;
-
-            try (OutputStream os = context.getContentResolver().openOutputStream(uri)) {
-                if (os == null) throw new IllegalStateException("openOutputStream returned null");
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)) {
-                    throw new IllegalStateException("bitmap compress failed");
-                }
-            }
-
-            ContentValues done = new ContentValues();
-            done.put(MediaStore.Images.Media.IS_PENDING, 0);
-            context.getContentResolver().update(uri, done, null, null);
-            return uri;
-        } catch (Exception e) {
-            e.printStackTrace();
-            if (uri != null) {
-                try {
-                    context.getContentResolver().delete(uri, null, null);
-                } catch (Exception ignored) {
-                }
-            }
-            return null;
         }
     }
 }
