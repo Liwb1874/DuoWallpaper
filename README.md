@@ -172,6 +172,7 @@ WallpaperManager.getInstance(context)
 - 只在 `pending == true` 的 15 秒窗口内工作
 - 只处理 `com.android.wallpapercropper`
 - 遍历 `getWindows()` 查找 display 2 上的裁剪器窗口，避免 `getRootInActiveWindow()` 指向上屏
+- **首次点击前先等 1.2 秒**，让裁剪器把图片解码/布局完成；否则第一次点击会空转，壁纸不生效
 - 打开后做 250ms × 8 次重试，避免第一次打开时节点还没准备好
 - 查找文本“仅底部屏幕” / “Only bottom screen”
 - 优先 `ACTION_CLICK`，失败则用 `dispatchGesture` 点击节点中心

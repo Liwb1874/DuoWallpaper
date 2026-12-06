@@ -32,6 +32,9 @@ public class AutoConfirmService extends AccessibilityService {
 
     private static volatile boolean connected = false;
     private static final long PENDING_TIMEOUT_MS = 15_000L;
+    // 裁剪器第一次打开时，ActionBar 往往比图片先出现。
+    // 等图片解码/布局完成再点“仅底部屏幕”，否则第一次点击会空转。
+    private static final long FIRST_CLICK_DELAY_MS = 1_200L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean retryRunning = false;
@@ -95,7 +98,7 @@ public class AutoConfirmService extends AccessibilityService {
     private void startRetryChain() {
         if (retryRunning) return;
         retryRunning = true;
-        retryStep(0);
+        handler.postDelayed(() -> retryStep(0), FIRST_CLICK_DELAY_MS);
     }
 
     private void retryStep(int attempt) {
