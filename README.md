@@ -154,6 +154,12 @@ WallpaperManager.getInstance(context)
 - 查找文本“仅底部屏幕” / “Only bottom screen”
 - 优先 `ACTION_CLICK`，失败则用 `dispatchGesture` 点击节点中心
 
+## 位置稳定性
+
+- 取景矩阵会保存到 `SharedPreferences`。App 被系统重建、从后台回来或重新打开时，预览不会跳回中心，应用壁纸仍使用你最后调整的构图。
+- 上屏 `setBitmap` 会传入整张图的 `visibleCropHint`，明确告诉系统“整张图都可见”，避免系统按自己的 desired size 二次裁切导致画面上下偏移。
+- 下屏仍然经过系统裁剪器；裁剪器顶部的 ActionBar 会遮住图片最上方一小段，这是系统 UI，不是壁纸位置偏移。开启无障碍自动确认后，裁剪器会快速关闭。
+
 ## 已知限制
 
 - **下屏没有独立锁屏**：本机锁屏只在上屏；下屏锁屏选项会提示不支持。
