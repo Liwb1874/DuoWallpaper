@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Duo 壁纸</string>
+    <string name="accessibility_label">Duo 壁纸 · 下屏自动确认</string>
+    <string name="accessibility_description">用于在系统壁纸裁剪器中自动点击“仅底部屏幕”，让下屏壁纸设置不需要手动确认。只在设置下屏壁纸时工作，点击完成后立即停止。</string>
+</resources>

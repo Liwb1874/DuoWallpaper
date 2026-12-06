@@ -1,0 +1,23 @@
+# Build output
+build/
+*.apk
+*.zip
+
+# Portable toolchain (large, reproducible via setup_toolchain.py)
+toolchain/
+
+# Signing material
+debug.keystore
+*.jks
+*.keystore
+
+# Local temp / screenshots
+tmp/
+/*.png
+*.log
+
+# IDE
+.idea/
+*.iml
+.gradle/
+local.properties

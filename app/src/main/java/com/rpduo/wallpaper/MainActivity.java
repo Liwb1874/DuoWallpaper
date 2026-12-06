@@ -1,0 +1,512 @@
+package com.rpduo.wallpaper;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.ImageDecoder;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
+public class MainActivity extends Activity {
+
+    private static final int REQ_PICK = 1001;
+    private static final String LAST_IMAGE = "last.png";
+
+    private DualPreviewView preview;
+    private RadioGroup screenGroup;
+    private RadioGroup typeGroup;
+    private Button applyButton;
+    private TextView statusView;
+    private TextView a11yView;
+    private Bitmap sourceBitmap;
+    private int bottomDisplayId;
+    private boolean applying;
+    private long pausedAt;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
+        buildUi();
+        loadLastImage();
+        refreshA11y();
+        updateHint();
+
+        // 开发/自动化测试入口：直接从文件加载一张图。
+        String testPath = getIntent() == null ? null : getIntent().getStringExtra("image_path");
+        if (testPath != null && !testPath.isEmpty()) {
+            loadFromFile(new File(testPath));
+        }
+    }
+
+    private void buildUi() {
+        getWindow().setStatusBarColor(0xFF0B0F18);
+        getWindow().setNavigationBarColor(0xFF0B0F18);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setPadding(dp(24), dp(16), dp(24), dp(14));
+        root.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF0B0F18, 0xFF111A2E, 0xFF0B0F18}));
+        setContentView(root);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        root.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        TextView title = new TextView(this);
+        title.setText("Duo 壁纸");
+        title.setTextColor(0xFFF4F7FF);
+        title.setTextSize(28);
+        title.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        left.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Retroid Pocket Duo Lite Plus  ·  上屏 1920×1080 / 下屏 1280×960");
+        subtitle.setTextColor(0xFF8B99B5);
+        subtitle.setTextSize(12);
+        LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleLp.topMargin = dp(2);
+        left.addView(subtitle, subtitleLp);
+
+        preview = new DualPreviewView(this);
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        previewLp.topMargin = dp(10);
+        left.addView(preview, previewLp);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(dp(18), 0, 0, 0);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
+                dp(350), ViewGroup.LayoutParams.MATCH_PARENT);
+        root.addView(right, rightLp);
+
+        LinearLayout pickRow = new LinearLayout(this);
+        pickRow.setOrientation(LinearLayout.HORIZONTAL);
+        right.addView(pickRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+
+        Button pickButton = new Button(this);
+        pickButton.setText("选择图片");
+        pickButton.setAllCaps(false);
+        pickButton.setTextSize(15);
+        pickButton.setTextColor(0xFFF4F7FF);
+        pickButton.setBackground(roundRect(0xFF1C2942, dp(13)));
+        pickButton.setOnClickListener(v -> pickImage());
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        pickLp.rightMargin = dp(8);
+        pickRow.addView(pickButton, pickLp);
+
+        Button resetButton = new Button(this);
+        resetButton.setText("重置");
+        resetButton.setAllCaps(false);
+        resetButton.setTextSize(14);
+        resetButton.setTextColor(0xFFB8C5DC);
+        resetButton.setBackground(roundRect(0xFF141D2E, dp(13)));
+        resetButton.setOnClickListener(v -> {
+            preview.reset();
+            Toast.makeText(this, "已重置取景", Toast.LENGTH_SHORT).show();
+        });
+        pickRow.addView(resetButton, new LinearLayout.LayoutParams(dp(86),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        addLabel(right, "目标屏幕");
+        screenGroup = makeRadioGroup(new String[]{"上屏", "下屏", "上下屏"}, 2);
+        right.addView(screenGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        screenGroup.setOnCheckedChangeListener((group, checkedId) -> updateHint());
+
+        addLabel(right, "设置到");
+        typeGroup = makeRadioGroup(new String[]{"桌面", "锁屏", "共同"}, 0);
+        right.addView(typeGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        typeGroup.setOnCheckedChangeListener((group, checkedId) -> updateHint());
+
+        applyButton = new Button(this);
+        applyButton.setText("一键设置壁纸");
+        applyButton.setAllCaps(false);
+        applyButton.setTextSize(17);
+        applyButton.setTextColor(0xFF07101F);
+        applyButton.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        applyButton.setBackground(roundRect(0xFF7AA2FF, dp(15)));
+        applyButton.setOnClickListener(v -> applyWallpaper());
+        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        applyLp.topMargin = dp(12);
+        right.addView(applyButton, applyLp);
+
+        statusView = new TextView(this);
+        statusView.setTextColor(0xFFB8C5DC);
+        statusView.setTextSize(12);
+        statusView.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(8);
+        right.addView(statusView, statusLp);
+
+        a11yView = new TextView(this);
+        a11yView.setTextSize(12);
+        a11yView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        a11yView.setBackground(roundRect(0xFF141D2E, dp(10)));
+        a11yView.setOnClickListener(v -> openAccessibilitySettings());
+        LinearLayout.LayoutParams a11yLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        a11yLp.topMargin = dp(7);
+        right.addView(a11yView, a11yLp);
+    }
+
+    private RadioGroup makeRadioGroup(String[] labels, int defaultIndex) {
+        RadioGroup group = new RadioGroup(this);
+        group.setOrientation(RadioGroup.HORIZONTAL);
+        group.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(View.generateViewId());
+            rb.setText(labels[i]);
+            rb.setTextSize(15);
+            rb.setTextColor(0xFFE7EEFA);
+            rb.setAllCaps(false);
+            rb.setGravity(Gravity.CENTER);
+            rb.setButtonTintList(ColorStateList.valueOf(0xFF7AA2FF));
+            rb.setSingleLine(true);
+            group.addView(rb, new RadioGroup.LayoutParams(0,
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            if (i == defaultIndex) group.check(rb.getId());
+        }
+        return group;
+    }
+
+    private void addLabel(LinearLayout parent, String text) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextColor(0xFF7F8EA8);
+        label.setTextSize(11);
+        label.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(9);
+        lp.bottomMargin = dp(2);
+        parent.addView(label, lp);
+    }
+
+    private GradientDrawable roundRect(int color, float radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radius);
+        return d;
+    }
+
+    private void pickImage() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*"});
+        startActivityForResult(intent, REQ_PICK);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        loadFromUri(uri);
+    }
+
+    private void loadFromUri(Uri uri) {
+        try {
+            Bitmap bitmap = decodeSource(ImageDecoder.createSource(getContentResolver(), uri));
+            if (bitmap == null) throw new IllegalStateException("decode returned null");
+            setImage(bitmap);
+            saveLastImage(bitmap);
+            Toast.makeText(this, "图片已载入，拖动/缩放调整双屏构图", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            e.printStackTrace();
+            statusView.setText("图片载入失败：" + e.getMessage());
+            Toast.makeText(this, "图片载入失败", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void loadFromFile(File file) {
+        if (file == null || !file.exists()) return;
+        try {
+            Bitmap bitmap = decodeSource(ImageDecoder.createSource(file));
+            if (bitmap == null) throw new IllegalStateException("decode returned null");
+            setImage(bitmap);
+            saveLastImage(bitmap);
+            Toast.makeText(this, "测试图片已载入", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            e.printStackTrace();
+            statusView.setText("图片载入失败：" + e.getMessage());
+        }
+    }
+
+    private Bitmap decodeSource(ImageDecoder.Source src) throws Exception {
+        return ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
+            int w = info.getSize().getWidth();
+            int h = info.getSize().getHeight();
+            int max = Math.max(w, h);
+            int sample = Math.max(1, max / 2560);
+            decoder.setTargetSampleSize(sample);
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setMutableRequired(false);
+        });
+    }
+
+    private void setImage(Bitmap bitmap) {
+        sourceBitmap = bitmap;
+        preview.setSource(bitmap);
+        applyButton.setEnabled(true);
+        updateHint();
+    }
+
+    private void saveLastImage(Bitmap bitmap) {
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), LAST_IMAGE))) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void loadLastImage() {
+        File file = new File(getFilesDir(), LAST_IMAGE);
+        if (!file.exists()) return;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            int max = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = Math.max(1, max / 2560);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (bitmap != null) setImage(bitmap);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void applyWallpaper() {
+        if (applying || sourceBitmap == null) {
+            Toast.makeText(this, "请先选择一张图片", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int screen = selectedIndex(screenGroup);
+        int type = selectedIndex(typeGroup);
+
+        if (screen == 1 && type == WallpaperApplier.TYPE_LOCK) {
+            showUnsupportedBottomLock();
+            return;
+        }
+
+        Bitmap top = null;
+        Bitmap bottom = null;
+        if (screen == 0 || screen == 2) top = preview.renderTop();
+        if (screen == 1 || screen == 2) bottom = preview.renderBottom();
+        if (top == null && bottom == null) return;
+
+        applying = true;
+        applyButton.setEnabled(false);
+        applyButton.setText("正在设置…");
+
+        StringBuilder result = new StringBuilder();
+        try {
+            if (top != null) {
+                WallpaperApplier.setTop(this, top, type);
+                result.append("上屏 ").append(typeLabel(type)).append(" 已设置");
+            }
+
+            if (bottom != null) {
+                if (type == WallpaperApplier.TYPE_LOCK) {
+                    if (result.length() > 0) result.append("\n");
+                    result.append("下屏没有独立锁屏，已跳过");
+                } else {
+                    boolean auto = AutoConfirmService.isEnabled(this);
+                    if (auto) {
+                        AutoConfirmService.requestAutoConfirm();
+                    } else {
+                        AutoConfirmService.cancelAutoConfirm();
+                    }
+
+                    long autoStartedAt = AutoConfirmService.pendingAt;
+                    boolean launched = WallpaperApplier.launchBottomCropper(
+                            this, bottom, bottomDisplayId);
+                    if (result.length() > 0) result.append("\n");
+                    if (launched) {
+                        result.append(auto
+                                ? "下屏：正在自动确认…"
+                                : "下屏：请在底屏点右上角『仅底部屏幕』");
+                        if (auto) {
+                            final boolean topWasSet = top != null;
+                            applyButton.postDelayed(() -> {
+                                if (AutoConfirmService.lastClickedAt >= autoStartedAt
+                                        && AutoConfirmService.lastClickedAt > 0) {
+                                    statusView.setText((topWasSet
+                                            ? "上屏 " + typeLabel(type) + " 已设置\n" : "")
+                                            + "下屏壁纸已设置 ✓");
+                                } else {
+                                    statusView.setText((topWasSet
+                                            ? "上屏 " + typeLabel(type) + " 已设置\n" : "")
+                                            + "下屏自动确认未完成，请重试或手动点“仅底部屏幕”");
+                                }
+                            }, 2800);
+                        }
+                    } else {
+                        result.append("下屏启动裁剪器失败");
+                    }
+                }
+            }
+
+            statusView.setText(result.toString());
+            Toast.makeText(this, "已提交设置", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            e.printStackTrace();
+            statusView.setText("设置失败：" + e.getMessage());
+            Toast.makeText(this, "设置失败", Toast.LENGTH_LONG).show();
+        } finally {
+            if (top != null) top.recycle();
+            if (bottom != null) bottom.recycle();
+            applying = false;
+            applyButton.postDelayed(() -> {
+                applyButton.setEnabled(sourceBitmap != null);
+                applyButton.setText("一键设置壁纸");
+            }, 1800);
+        }
+    }
+
+    private void updateHint() {
+        if (statusView == null) return;
+        if (sourceBitmap == null) {
+            statusView.setText("先选择一张图片，再预览双屏效果。");
+            if (applyButton != null) applyButton.setEnabled(false);
+            return;
+        }
+        if (applyButton != null) applyButton.setEnabled(true);
+
+        int screen = selectedIndex(screenGroup);
+        int type = selectedIndex(typeGroup);
+        String hint;
+
+        if (screen == 1 && type == WallpaperApplier.TYPE_LOCK) {
+            hint = "下屏没有独立锁屏：这个组合无法设置。";
+        } else if (screen == 1 && type == WallpaperApplier.TYPE_BOTH) {
+            hint = "下屏没有独立锁屏：将只设置下屏桌面。";
+        } else if (screen == 2 && type == WallpaperApplier.TYPE_LOCK) {
+            hint = "仅上屏支持锁屏：下屏会被跳过。";
+        } else if (screen == 2 && type == WallpaperApplier.TYPE_BOTH) {
+            hint = "上屏桌面+锁屏；下屏只设置桌面。";
+        } else if (screen == 0 && type == WallpaperApplier.TYPE_LOCK) {
+            hint = "设置上屏锁屏壁纸。";
+        } else if (screen == 0 && type == WallpaperApplier.TYPE_BOTH) {
+            hint = "设置上屏桌面+锁屏壁纸。";
+        } else if (screen == 1) {
+            hint = "设置下屏桌面（系统裁剪器，可能需一次确认）。";
+        } else if (screen == 0) {
+            hint = "设置上屏桌面壁纸。";
+        } else {
+            hint = "同时设置上屏和下屏桌面壁纸。";
+        }
+
+        if ((type == WallpaperApplier.TYPE_LOCK || type == WallpaperApplier.TYPE_BOTH)
+                && isLockScreenDisabled()) {
+            hint += "\n当前系统锁屏已关闭，锁屏壁纸可能不会显示。";
+        }
+        statusView.setText(hint);
+    }
+
+    private void showUnsupportedBottomLock() {
+        new AlertDialog.Builder(this)
+                .setTitle("下屏没有独立锁屏")
+                .setMessage("这台 RP Duo Lite Plus 的锁屏只在上屏。\n\n"
+                        + "请选择：\n"
+                        + "· 目标屏幕“下屏” + 设置到“桌面”\n"
+                        + "· 或目标屏幕“上下屏” + 设置到“共同”（下屏会自动只设桌面）")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            Toast.makeText(this, "请在“已下载的服务”中开启「Duo 壁纸 · 下屏自动确认」",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开无障碍设置", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void refreshA11y() {
+        if (a11yView == null) return;
+        boolean on = AutoConfirmService.isEnabled(this);
+        a11yView.setText(on
+                ? "下屏一键确认：已开启 ✓  （点此管理）"
+                : "下屏一键确认：未开启  （点此开启，可自动点“仅底部屏幕”）");
+        a11yView.setTextColor(on ? 0xFF77E0A4 : 0xFFFFC46B);
+    }
+
+    private boolean isLockScreenDisabled() {
+        try {
+            return Settings.Secure.getInt(getContentResolver(),
+                    "lockscreen.disabled", 0) == 1;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private int selectedIndex(RadioGroup group) {
+        int id = group.getCheckedRadioButtonId();
+        View view = group.findViewById(id);
+        return view == null ? 0 : group.indexOfChild(view);
+    }
+
+    private String typeLabel(int type) {
+        if (type == WallpaperApplier.TYPE_LOCK) return "锁屏";
+        if (type == WallpaperApplier.TYPE_BOTH) return "桌面+锁屏";
+        return "桌面";
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshA11y();
+        if (AutoConfirmService.lastClickedAt > pausedAt && pausedAt > 0) {
+            statusView.setText("下屏壁纸已设置 ✓");
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pausedAt = System.currentTimeMillis();
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
