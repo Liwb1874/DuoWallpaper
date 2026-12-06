@@ -284,7 +284,7 @@ public class MainActivity extends Activity {
             int w = info.getSize().getWidth();
             int h = info.getSize().getHeight();
             int max = Math.max(w, h);
-            int sample = Math.max(1, max / 2560);
+            int sample = Math.max(1, Math.round(max / 2560f));
             decoder.setTargetSampleSize(sample);
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             decoder.setMutableRequired(false);
