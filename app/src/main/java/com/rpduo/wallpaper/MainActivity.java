@@ -14,21 +14,30 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends Activity {
 
@@ -44,6 +53,7 @@ public class MainActivity extends Activity {
     private static final int TARGET_BOTTOM = 2;
     private static final String PREFS = "duo_prefs";
     private static final String KEY_MATRIX = "crop_matrix";
+    private static final String KEY_ENHANCE = "enhance_enabled";
 
     private DualPreviewView preview;
     private RadioGroup screenGroup;
@@ -54,15 +64,26 @@ public class MainActivity extends Activity {
     private Button applyButton;
     private TextView statusView;
     private TextView a11yView;
+    private TextView qualityView;
+    private CheckBox enhanceCheck;
     private Bitmap sourceBitmap;
     private Bitmap topBitmap;
     private Bitmap bottomBitmap;
+    private Bitmap enhancedSourceBitmap;
+    private Bitmap enhancedTopBitmap;
+    private Bitmap enhancedBottomBitmap;
     private boolean separateImages;
     private boolean syncingMode;
+    private boolean enhanceEnabled = true;
+    private boolean enhancing;
     private float[] savedMatrix;
     private int bottomDisplayId;
     private boolean applying;
     private long pausedAt;
+
+    private final ExecutorService enhanceExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger enhanceGeneration = new AtomicInteger();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -87,6 +108,8 @@ public class MainActivity extends Activity {
 
         separateImages = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_SEPARATE, false);
+        enhanceEnabled = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_ENHANCE, true);
 
         bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
         buildUi();
@@ -149,6 +172,42 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         previewLp.topMargin = dp(10);
         left.addView(preview, previewLp);
+
+        LinearLayout qualityRow = new LinearLayout(this);
+        qualityRow.setOrientation(LinearLayout.HORIZONTAL);
+        qualityRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams qualityRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
+        qualityRowLp.topMargin = dp(6);
+        left.addView(qualityRow, qualityRowLp);
+
+        enhanceCheck = new CheckBox(this);
+        enhanceCheck.setText("画质增强");
+        enhanceCheck.setTextSize(12);
+        enhanceCheck.setTextColor(0xFFDCE6F7);
+        enhanceCheck.setChecked(enhanceEnabled);
+        enhanceCheck.setButtonTintList(ColorStateList.valueOf(0xFF7AA2FF));
+        enhanceCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            enhanceEnabled = isChecked;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_ENHANCE, isChecked)
+                    .apply();
+            refreshEnhancement();
+        });
+        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        qualityRow.addView(enhanceCheck, checkLp);
+
+        qualityView = new TextView(this);
+        qualityView.setText("—");
+        qualityView.setTextSize(11);
+        qualityView.setTextColor(0xFF8B99B5);
+        qualityView.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        qualityView.setPadding(dp(10), 0, 0, 0);
+        qualityView.setOnClickListener(v -> showCompareDialog());
+        qualityRow.addView(qualityView, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
@@ -312,7 +371,7 @@ public class MainActivity extends Activity {
 
         syncModeRadio();
         updatePickRows();
-        updateHint();
+        refreshEnhancement();
     }
 
     private void syncModeRadio() {
@@ -426,6 +485,9 @@ public class MainActivity extends Activity {
 
     private void applyLoadedBitmap(Bitmap bitmap, int target) {
         clearCropState();
+        enhancedSourceBitmap = null;
+        enhancedTopBitmap = null;
+        enhancedBottomBitmap = null;
         if (target == TARGET_TOP) {
             if (!separateImages) setSeparateMode(true);
             topBitmap = bitmap;
@@ -442,8 +504,7 @@ public class MainActivity extends Activity {
             preview.setSource(bitmap);
             saveBitmapToFile(bitmap, LAST_IMAGE);
         }
-        setApplyEnabled(true);
-        updateHint();
+        refreshEnhancement();
     }
 
     private Bitmap decodeSource(ImageDecoder.Source src) throws Exception {
@@ -456,6 +517,189 @@ public class MainActivity extends Activity {
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             decoder.setMutableRequired(false);
         });
+    }
+
+    private void refreshEnhancement() {
+        if (qualityView == null) return;
+        final int generation = enhanceGeneration.incrementAndGet();
+        enhancing = false;
+
+        boolean any = separateImages
+                ? (topBitmap != null || bottomBitmap != null)
+                : sourceBitmap != null;
+        if (!any) {
+            qualityView.setText("—");
+            setApplyEnabled(false);
+            updateHint();
+            return;
+        }
+
+        final boolean sep = separateImages;
+        final float topScale = sep
+                ? (topBitmap == null ? 0f : ImageEnhancer.requiredScale(topBitmap, 1920, 1080))
+                : (sourceBitmap == null ? 0f : ImageEnhancer.requiredScale(sourceBitmap, 1920, 1080));
+        final float bottomScale = sep
+                ? (bottomBitmap == null ? 0f : ImageEnhancer.requiredScale(bottomBitmap, 1280, 960))
+                : (sourceBitmap == null ? 0f : ImageEnhancer.requiredScale(sourceBitmap, 1280, 960));
+        final float maxScale = Math.max(topScale, bottomScale);
+
+        if (!enhanceEnabled || maxScale <= 1.03f) {
+            showOriginalImages();
+            qualityView.setText(maxScale <= 1.03f
+                    ? "分辨率足够 · 点击对比"
+                    : "原图 · 点击对比");
+            setApplyEnabled(true);
+            updateHint();
+            return;
+        }
+
+        enhancing = true;
+        setApplyEnabled(false);
+        qualityView.setText("正在增强 " + formatScale(maxScale) + "×…");
+
+        final Bitmap single = sourceBitmap;
+        final Bitmap top = topBitmap;
+        final Bitmap bottom = bottomBitmap;
+        enhanceExecutor.submit(() -> {
+            Bitmap enhancedSingle = null;
+            Bitmap enhancedTop = null;
+            Bitmap enhancedBottom = null;
+            try {
+                if (sep) {
+                    if (top != null && topScale > 1.03f) {
+                        enhancedTop = ImageEnhancer.enhance(top, 1920, 1080);
+                    }
+                    if (bottom != null && bottomScale > 1.03f) {
+                        enhancedBottom = ImageEnhancer.enhance(bottom, 1280, 960);
+                    }
+                } else if (single != null) {
+                    enhancedSingle = ImageEnhancer.enhance(single, 1920, 1080);
+                }
+            } catch (Throwable t) {
+                t.printStackTrace();
+            }
+
+            final Bitmap resultSingle = enhancedSingle;
+            final Bitmap resultTop = enhancedTop;
+            final Bitmap resultBottom = enhancedBottom;
+            mainHandler.post(() -> {
+                if (generation != enhanceGeneration.get()) {
+                    return;
+                }
+                enhancing = false;
+                if (sep) {
+                    if (resultTop != null) {
+                        enhancedTopBitmap = resultTop;
+                        preview.setTopSource(resultTop);
+                    }
+                    if (resultBottom != null) {
+                        enhancedBottomBitmap = resultBottom;
+                        preview.setBottomSource(resultBottom);
+                    }
+                } else if (resultSingle != null) {
+                    enhancedSourceBitmap = resultSingle;
+                    preview.setSource(resultSingle);
+                }
+
+                boolean failed = sep
+                        ? ((top != null && topScale > 1.03f && resultTop == null)
+                        || (bottom != null && bottomScale > 1.03f && resultBottom == null))
+                        : (single != null && maxScale > 1.03f && resultSingle == null);
+
+                qualityView.setText(failed
+                        ? "增强失败，使用原图"
+                        : "已增强 " + formatScale(maxScale) + "× · 点击对比");
+                setApplyEnabled(true);
+                updateHint();
+            });
+        });
+    }
+
+    private void showOriginalImages() {
+        if (!separateImages) {
+            if (enhancedSourceBitmap != null && sourceBitmap != null) {
+                preview.setSource(sourceBitmap);
+            }
+            enhancedSourceBitmap = null;
+            return;
+        }
+
+        if (enhancedTopBitmap != null && topBitmap != null) {
+            preview.setTopSource(topBitmap);
+        }
+        if (enhancedBottomBitmap != null && bottomBitmap != null) {
+            preview.setBottomSource(bottomBitmap);
+        }
+        enhancedTopBitmap = null;
+        enhancedBottomBitmap = null;
+    }
+
+    private String formatScale(float scale) {
+        return String.format(Locale.US, "%.2f", scale);
+    }
+
+    private void showCompareDialog() {
+        Bitmap original;
+        Bitmap enhanced;
+        if (separateImages) {
+            original = topBitmap;
+            enhanced = enhancedTopBitmap;
+            if (original == null || enhanced == null) {
+                original = bottomBitmap;
+                enhanced = enhancedBottomBitmap;
+            }
+        } else {
+            original = sourceBitmap;
+            enhanced = enhancedSourceBitmap;
+        }
+
+        if (original == null || enhanced == null) {
+            Toast.makeText(this, "当前没有增强结果", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(12), dp(16), dp(8));
+        addCompareRow(content, original, enhanced);
+
+        new AlertDialog.Builder(this)
+                .setTitle("画质对比")
+                .setView(content)
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private void addCompareRow(LinearLayout parent, Bitmap original, Bitmap enhanced) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(compareColumn("原图", original),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(compareColumn("增强", enhanced),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        parent.addView(row);
+    }
+
+    private LinearLayout compareColumn(String label, Bitmap bitmap) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(dp(4), 0, dp(4), 0);
+
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextColor(0xFFB8C5DC);
+        text.setTextSize(12);
+        text.setGravity(Gravity.CENTER);
+        column.addView(text);
+
+        ImageView image = new ImageView(this);
+        image.setAdjustViewBounds(true);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImageBitmap(bitmap);
+        column.addView(image, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        return column;
     }
 
     private void saveCropState() {
@@ -511,6 +755,7 @@ public class MainActivity extends Activity {
         } else {
             loadBitmapFromFile(LAST_IMAGE, TARGET_SINGLE);
         }
+        refreshEnhancement();
     }
 
     private void loadBitmapFromFile(String name, int target) {
@@ -545,6 +790,10 @@ public class MainActivity extends Activity {
 
     private void applyWallpaper() {
         if (applying) return;
+        if (enhancing) {
+            Toast.makeText(this, "正在增强画质，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
 
         int screen = selectedIndex(screenGroup);
         int type = selectedIndex(typeGroup);
@@ -661,7 +910,7 @@ public class MainActivity extends Activity {
             if (applyButton != null) setApplyEnabled(false);
             return;
         }
-        if (applyButton != null) setApplyEnabled(true);
+        if (applyButton != null) setApplyEnabled(!enhancing);
 
         int screen = selectedIndex(screenGroup);
         int type = selectedIndex(typeGroup);
@@ -765,6 +1014,13 @@ public class MainActivity extends Activity {
         super.onPause();
         pausedAt = System.currentTimeMillis();
         saveCropState();
+    }
+
+    @Override
+    protected void onDestroy() {
+        enhanceExecutor.shutdownNow();
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     private void setApplyEnabled(boolean enabled) {
