@@ -26,6 +26,10 @@ public final class ImageEnhancer {
     }
 
     public static Bitmap enhance(Bitmap src, int targetW, int targetH) {
+        return enhance(src, targetW, targetH, false);
+    }
+
+    public static Bitmap enhance(Bitmap src, int targetW, int targetH, boolean anime) {
         if (src == null) return null;
 
         float scale = requiredScale(src, targetW, targetH);
@@ -51,7 +55,9 @@ public final class ImageEnhancer {
         Bitmap upscaled = lanczos3(src, outW, outH);
         if (upscaled == null) return src;
 
-        Bitmap sharpened = unsharpMask(upscaled, SHARPEN_AMOUNT);
+        Bitmap sharpened = anime
+                ? animeSharpen(upscaled)
+                : unsharpMask(upscaled, SHARPEN_AMOUNT);
         if (sharpened != null && sharpened != upscaled) {
             upscaled.recycle();
             return sharpened;
@@ -159,6 +165,103 @@ public final class ImageEnhancer {
         if (x <= -3f || x >= 3f) return 0f;
         double px = Math.PI * x;
         return (float) ((Math.sin(px) / px) * (Math.sin(px / 3.0) / (px / 3.0)));
+    }
+
+    /**
+     * Anime4K 风格的轻量边缘增强：
+     * - Sobel 找线稿边缘
+     * - 只在边缘附近做 unsharp，平面区域少动，避免噪点
+     * - 暗线额外加深一点，模拟 Anime4K 的 line darkening
+     * - 限制单像素增益，减少白边/光晕
+     */
+    private static Bitmap animeSharpen(Bitmap src) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int[] pixels = new int[w * h];
+        src.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        float[] lum = new float[w * h];
+        for (int i = 0; i < pixels.length; i++) {
+            int c = pixels[i];
+            lum[i] = 0.299f * ((c >>> 16) & 0xFF)
+                    + 0.587f * ((c >>> 8) & 0xFF)
+                    + 0.114f * (c & 0xFF);
+        }
+
+        float[] blur = boxBlurFloat(lum, w, h);
+        int[] out = new int[pixels.length];
+
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+
+                // Sobel（边缘 clamp）
+                int xm = Math.max(0, x - 1);
+                int xp = Math.min(w - 1, x + 1);
+                int ym = Math.max(0, y - 1);
+                int yp = Math.min(h - 1, y + 1);
+                float tl = lum[ym * w + xm];
+                float tc = lum[ym * w + x];
+                float tr = lum[ym * w + xp];
+                float ml = lum[y * w + xm];
+                float mr = lum[y * w + xp];
+                float bl = lum[yp * w + xm];
+                float bc = lum[yp * w + x];
+                float br = lum[yp * w + xp];
+
+                float gx = (tr + 2f * mr + br) - (tl + 2f * ml + bl);
+                float gy = (bl + 2f * bc + br) - (tl + 2f * tc + tr);
+                float edge = Math.min(1f, (float) Math.sqrt(gx * gx + gy * gy) / 180f);
+
+                float detail = lum[i] - blur[i];
+                if (Math.abs(detail) < 1.2f) {
+                    out[i] = pixels[i];
+                    continue;
+                }
+
+                float gain = 0.10f + 0.95f * edge;
+                if (detail < 0f) gain *= 1.12f; // 暗线加深
+
+                float delta = detail * gain;
+                // 限制单像素增益，避免明显白边
+                if (delta > 36f) delta = 36f;
+                if (delta < -36f) delta = -36f;
+
+                int c = pixels[i];
+                int a = (c >>> 24) & 0xFF;
+                int r = clamp(((c >>> 16) & 0xFF) + delta);
+                int g = clamp(((c >>> 8) & 0xFF) + delta);
+                int b = clamp((c & 0xFF) + delta);
+                out[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+
+        Bitmap result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        result.setPixels(out, 0, w, 0, 0, w, h);
+        return result;
+    }
+
+    private static float[] boxBlurFloat(float[] src, int w, int h) {
+        float[] tmp = new float[src.length];
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int x0 = Math.max(0, x - 1);
+                int x2 = Math.min(w - 1, x + 1);
+                tmp[row + x] = (src[row + x0] + src[row + x] + src[row + x2]) / 3f;
+            }
+        }
+
+        float[] out = new float[src.length];
+        for (int y = 0; y < h; y++) {
+            int y0 = Math.max(0, y - 1) * w;
+            int y1 = y * w;
+            int y2 = Math.min(h - 1, y + 1) * w;
+            for (int x = 0; x < w; x++) {
+                out[y1 + x] = (tmp[y0 + x] + tmp[y1 + x] + tmp[y2 + x]) / 3f;
+            }
+        }
+        return out;
     }
 
     private static Bitmap unsharpMask(Bitmap src, float amount) {

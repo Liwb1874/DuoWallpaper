@@ -18,7 +18,7 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
   - 单图跨屏：一张图连续铺到上下屏
   - 上下分开：上屏、下屏各选一张图，各自拖动/缩放
 - 拖动、双指缩放，调整构图
-- **画质增强**：Lanczos3 重采样 + 轻量锐化，低分辨率图放大后更干净
+- **画质增强**：Lanczos3 + Anime4K 风格边缘增强，低分辨率二次元图更锐
 - 目标屏幕：上屏 / 下屏 / 上下屏
 - 设置到：桌面 / 锁屏 / 共同
 - 上屏直接设置，秒生效
@@ -76,7 +76,7 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
 
 切换回“单图跨屏”时，会优先使用上屏图作为单图。
 
-## 画质增强（Lanczos + 锐化）
+## 画质增强（Anime4K 风格）
 
 导入图片后，App 会自动计算上下屏需要放大的倍数：
 
@@ -86,13 +86,29 @@ Retroid Pocket Duo Lite Plus 双屏壁纸 App。
 ```
 
 - 倍数 ≤ 1.03：提示“分辨率足够”，不处理。
-- 倍数 > 1.03：默认开启增强，使用 **Lanczos3** 重采样 + 轻量 unsharp mask。
+- 倍数 > 1.03：默认开启增强。
 - 底部“画质增强”勾选框可关闭；关闭后使用原图。
-- 右下角“已增强 3.00× · 点击对比”可以打开原图/增强对比。
+- “动漫”勾选框控制增强算法：
+  - 勾选：**Anime4K 风格**的动漫增强
+  - 取消：通用 Lanczos + 轻量锐化
+- 右下角“已动漫增强 3.00× · 点击对比”可以打开原图/增强对比。
 - 增强在后台线程执行，应用壁纸前会等它完成。
 
-这是**插值增强**，不是 AI 超分：
+### 动漫增强做了什么
 
+这是受 Anime4K 启发的轻量 CPU 实现，不是完整的 Anime4K CNN/GLSL：
+
+1. Lanczos3 重采样
+2. Sobel 检测线稿边缘
+3. 只在线条/边缘附近做 unsharp，平面色块少动，减少噪点
+4. 暗线额外加深，模拟 Anime4K 的 line darkening
+5. 单像素增益限制在 ±36，减少白边和光晕
+
+适合二次元线稿、色块、插画。
+
+### 限制
+
+- 这是**插值 + 边缘增强**，不是 AI 超分。
 - 对 720p → 1080p 这类 1.5×–2× 场景改善明显。
 - 对 240p/360p 这种 3× 以上，细节仍然有限，可能出现过锐边缘。
 - 不增加模型、不增加 APK 体积、不需要网络。
@@ -214,7 +230,7 @@ WallpaperManager.getInstance(context)
 - **锁屏壁纸需要系统锁屏开启**：`lockscreen.disabled=1` 时，锁屏壁纸状态会写入，但不会显示。
 - **系统升级/清数据可能重置下屏壁纸**：重新打开 App 应用一次即可。
 - **无障碍服务在 App 更新/重装后可能需要重新开启**：系统会清除已安装服务的启用状态。
-- **画质增强是插值，不是 AI 超分**：3× 以上放大仍然有限，可能出现过锐边缘/光晕。
+- **动漫增强是 Anime4K 风格，不是完整 Anime4K CNN**：3× 以上放大仍然有限，可能出现过锐边缘/光晕。
 - **增强结果只放内存**：不写相册；关闭 App 后重新打开会按原图重新增强。
 - **按需求不做**：动态壁纸、视频壁纸、下屏纯净模式。
 
@@ -291,7 +307,7 @@ git remote add origin git@github.com:<你的用户名>/<仓库名>.git
 ### 发布 APK
 
 - 不要把 `build/`、`toolchain/`、`debug.keystore` 提交进仓库（已在 `.gitignore`）。
-- 在 GitHub 的 **Releases** 里新建 tag，例如 `v1.1.0`，把 `build/DuoWallpaper.apk` 作为附件上传。
+- 在 GitHub 的 **Releases** 里新建 tag，例如 `v1.2.0`，把 `build/DuoWallpaper.apk` 作为附件上传。
 - 当前 APK 是 **debug 签名**，适合个人安装/测试；如果要长期公开发布，建议生成独立的 release keystore，并安全保管，不要提交：
 
 ```bash
@@ -306,7 +322,7 @@ apksigner sign --ks release.keystore --out DuoWallpaper-release.apk \
 - `LICENSE`：已添加 MIT
 - `README.md`：已包含功能、限制、构建方式
 - `docs/`：截图应使用无版权/无个人信息的测试图
-- 版本号：`AndroidManifest.xml` 已设置 `versionCode=2` / `versionName=1.1.0`
+- 版本号：`AndroidManifest.xml` 已设置 `versionCode=3` / `versionName=1.2.0`
 - 不提交签名文件、token、个人照片
 
 ## License

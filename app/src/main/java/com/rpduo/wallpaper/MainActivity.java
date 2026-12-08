@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "duo_prefs";
     private static final String KEY_MATRIX = "crop_matrix";
     private static final String KEY_ENHANCE = "enhance_enabled";
+    private static final String KEY_ANIME = "anime_enhance";
 
     private DualPreviewView preview;
     private RadioGroup screenGroup;
@@ -66,6 +67,7 @@ public class MainActivity extends Activity {
     private TextView a11yView;
     private TextView qualityView;
     private CheckBox enhanceCheck;
+    private CheckBox animeCheck;
     private Bitmap sourceBitmap;
     private Bitmap topBitmap;
     private Bitmap bottomBitmap;
@@ -75,6 +77,7 @@ public class MainActivity extends Activity {
     private boolean separateImages;
     private boolean syncingMode;
     private boolean enhanceEnabled = true;
+    private boolean animeEnabled = true;
     private boolean enhancing;
     private float[] savedMatrix;
     private int bottomDisplayId;
@@ -110,6 +113,8 @@ public class MainActivity extends Activity {
                 .getBoolean(KEY_SEPARATE, false);
         enhanceEnabled = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ENHANCE, true);
+        animeEnabled = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_ANIME, true);
 
         bottomDisplayId = WallpaperApplier.findBottomDisplayId(this);
         buildUi();
@@ -198,6 +203,23 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
         qualityRow.addView(enhanceCheck, checkLp);
+
+        animeCheck = new CheckBox(this);
+        animeCheck.setText("动漫");
+        animeCheck.setTextSize(12);
+        animeCheck.setTextColor(0xFFDCE6F7);
+        animeCheck.setChecked(animeEnabled);
+        animeCheck.setButtonTintList(ColorStateList.valueOf(0xFF7AA2FF));
+        animeCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            animeEnabled = isChecked;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_ANIME, isChecked)
+                    .apply();
+            refreshEnhancement();
+        });
+        qualityRow.addView(animeCheck, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         qualityView = new TextView(this);
         qualityView.setText("—");
@@ -555,7 +577,9 @@ public class MainActivity extends Activity {
 
         enhancing = true;
         setApplyEnabled(false);
-        qualityView.setText("正在增强 " + formatScale(maxScale) + "×…");
+        final boolean useAnime = animeEnabled;
+        qualityView.setText("正在" + (useAnime ? "动漫增强 " : "增强 ")
+                + formatScale(maxScale) + "×…");
 
         final Bitmap single = sourceBitmap;
         final Bitmap top = topBitmap;
@@ -567,13 +591,13 @@ public class MainActivity extends Activity {
             try {
                 if (sep) {
                     if (top != null && topScale > 1.03f) {
-                        enhancedTop = ImageEnhancer.enhance(top, 1920, 1080);
+                        enhancedTop = ImageEnhancer.enhance(top, 1920, 1080, useAnime);
                     }
                     if (bottom != null && bottomScale > 1.03f) {
-                        enhancedBottom = ImageEnhancer.enhance(bottom, 1280, 960);
+                        enhancedBottom = ImageEnhancer.enhance(bottom, 1280, 960, useAnime);
                     }
                 } else if (single != null) {
-                    enhancedSingle = ImageEnhancer.enhance(single, 1920, 1080);
+                    enhancedSingle = ImageEnhancer.enhance(single, 1920, 1080, useAnime);
                 }
             } catch (Throwable t) {
                 t.printStackTrace();
@@ -607,8 +631,9 @@ public class MainActivity extends Activity {
                         : (single != null && maxScale > 1.03f && resultSingle == null);
 
                 qualityView.setText(failed
-                        ? "增强失败，使用原图"
-                        : "已增强 " + formatScale(maxScale) + "× · 点击对比");
+                        ? (useAnime ? "动漫增强失败，使用原图" : "增强失败，使用原图")
+                        : "已" + (useAnime ? "动漫增强 " : "增强 ")
+                        + formatScale(maxScale) + "× · 点击对比");
                 setApplyEnabled(true);
                 updateHint();
             });
